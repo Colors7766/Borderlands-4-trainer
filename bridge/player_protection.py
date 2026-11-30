@@ -279,26 +279,12 @@ class PlayerProtection:
             self.log('Aim teleport skipped: crosshair hit location is not finite')
             return False
 
-        result = trace.CapsuleTraceSingleByProfile(
-            WorldContextObject=pc, Start=vector((target[0], target[1], target[2] + 100000.0)),
-            End=vector((target[0], target[1], target[2] - 100000.0)),
-            Radius=radius, HalfHeight=half_height, ProfileName=capsule.GetCollisionProfileName(),
-            bTraceComplex=False, ActorsToIgnore=[pawn], DrawDebugType=0,
-            OutHit=unrealsdk.make_struct('/Script/Engine.HitResult'), bIgnoreSelf=True,
-            TraceColor=transparent, TraceHitColor=transparent, DrawTime=0.0)
-        if not isinstance(result, tuple):
-            raise TypeError(f'Unexpected SDK CapsuleTraceSingleByProfile result: {result!r}')
-        ground = next((value for value in reversed(result)
-                       if hasattr(value, 'ImpactNormal') and hasattr(value, 'Location')), None)
-        if not bool(result[0]) or ground is None or float(ground.ImpactNormal.Z) < 0.5:
-            self.log('Aim teleport skipped: no walkable ground below crosshair hit')
-            return False
         destination = unrealsdk.make_struct('/Script/CoreUObject.Vector',
-            X=float(ground.Location.X), Y=float(ground.Location.Y), Z=float(ground.Location.Z) + 5.0)
+            X=target[0], Y=target[1], Z=target[2])
         result = pawn.K2_TeleportTo(DestLocation=destination, DestRotation=pawn.K2_GetActorRotation())
         success = bool(result[0] if isinstance(result, tuple) else result)
         self.log(f'Aim teleport {"succeeded" if success else "failed"}: target={target}; '
-                 f'ground_z={float(ground.Location.Z):.2f}; capsule_half_height={half_height:.2f}')
+                 f'destination={target}; capsule_half_height={half_height:.2f}')
         return success
 
     @staticmethod
