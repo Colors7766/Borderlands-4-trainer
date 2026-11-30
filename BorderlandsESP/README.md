@@ -45,8 +45,9 @@ BorderlandsESP 是 Borderlands 4 的进程内 D3D11 叠加层与 SDK 桥接项�
 | 文件 | 职责 |
 | --- | --- |
 | `build_injected.ps1` | 生成嵌入桥接源码头文件，并用 MSVC x64 编译注入器和 DLL。 |
-| `install.py` | 从 SDK 压缩包部署运行时与 SDK 模组，记录清单并支持卸载。 |
-| `vendor/oak2-sdk-v0.3.zip` | 安装脚本使用的 Oak2 SDK v0.3 发行包。 |
+| `install.bat` | 根据游戏注册表定位安装目录，部署同目录的运行依赖压缩包，记录清单并支持卸载；无需安装 Python。 |
+| `SDK安装包/oak2-sdk-v0.3.zip` | 安装脚本使用的 Oak2 SDK v0.3 原始发行包，不包含绘制 DLL 和注入器 EXE。 |
+| `vendor/oak2-sdk-v0.3.zip` | 项目保留的 Oak2 SDK v0.3 原始发行包，与安装包中的压缩包一致。 |
 
 ## 第三方依赖
 
@@ -70,12 +71,16 @@ ImGui 的 DX12 后端、MinHook 和旧版独立渲染程序不参与当前构建
 
 ## SDK 部署与使用
 
-将完整 `BorderlandsESP` 项目目录放在游戏根目录（与 `OakGame` 同级），然后在游戏根目录的该项目目录内运行：
+交付文件位于 `SDK安装包` 目录，其中仅有 `install.bat` 和 `oak2-sdk-v0.3.zip`。保持这两个文件在同一个目录，无需手动解压。双击 `install.bat` 后选择 `1` 安装或 `2` 卸载，也可在该目录运行：
 
 ```powershell
-python .\install.py
+.\install.bat
 ```
 
-安装器部署 SDK 运行时及启动所需的 SDK 模组，并写入 `install_manifest.json`。部署成功后，进入游戏存档，再运行注入器。注入器查找唯一的 `Borderlands4.exe` 进程；如果同时存在多个同名进程，会停止并提示。`Insert` 打开菜单，`End` 卸载叠加层。
+安装器读取当前用户及系统的游戏卸载注册表（包含 32 位注册表），识别 Steam App 1285190 或 Borderlands 4 / 无主之地 4，使用 `InstallLocation` 并验证 `OakGame/Binaries/Win64/Borderlands4.exe`。找不到有效目录或发现多个不同安装目录时会停止并提示。项目无需放在游戏目录中。
 
-退出游戏后可运行 `python .\install.py --uninstall` 撤销 SDK 部署。卸载器根据清单恢复备份，并保留安装后被外部修改过的文件。
+安装器使用 Windows 自带的 PowerShell，校验同目录的 `oak2-sdk-v0.3.zip` 的 SHA-256，并将原始发行包中的文件逐一按相对路径部署到游戏目录：SDK 运行时进入 `OakGame/Binaries/Win64`，模组框架及发行包自带文件进入 `sdk_mods`。脚本旁写入 `install_manifest.json` 和被覆盖文件的 `backup` 备份，请保留这些文件用于卸载。发行包不包含 `BorderlandsESP_D3D11.dll`、`BorderlandsESP_Injector.exe`、本项目桥接源码或独立启动模组；绘制 DLL 注入时执行内嵌桥接源码。
+
+部署成功后，进入游戏存档，再运行另行提供的注入器。注入器与绘制 DLL 放在同一个目录。注入器查找唯一的 `Borderlands4.exe` 进程；如果同时存在多个同名进程，会停止并提示。`Insert` 打开菜单，`End` 卸载叠加层。
+
+退出游戏后可运行 `.\install.bat --uninstall` 撤销 SDK 部署。卸载器使用清单中记录的实际安装目录恢复备份，并保留安装后被外部修改过的文件；兼容旧版 `install.py` 的清单。
