@@ -1,0 +1,18 @@
+# Generated build products
+/BorderlandsESP/build/
+/BorderlandsESP/build_injected/
+/BorderlandsESP/BorderlandsESP.exe
+/BorderlandsESP/BorderlandsESP_Injector.exe
+/BorderlandsESP/BorderlandsESP_D3D11.dll
+*.obj
+*.pdb
+*.ilk
+
+# Local runtime state
+/BorderlandsESP/settings.ini
+/BorderlandsESP/install_manifest.json
+/BorderlandsESP/uninstalled_manifest.json
+/BorderlandsESP/backup/
+/BorderlandsESP/*.log
+__pycache__/
+*.py[cod]
