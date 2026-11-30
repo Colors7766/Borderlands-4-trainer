@@ -1,8 +1,0 @@
-[project]
-name = "bl4_borderlands_esp"
-version = "3.4.0"
-description = "BorderlandsESP game-thread data bridge"
-authors = [{ name = "Local" }]
-
-[tool.sdkmod]
-name = "BorderlandsESP"
