@@ -46,7 +46,6 @@ BorderlandsESP 是 Borderlands 4 的进程内 D3D11 叠加层与 SDK 桥接项�
 | --- | --- |
 | `build_injected.ps1` | 生成嵌入桥接源码头文件，并用 MSVC x64 编译注入器和 DLL。 |
 | `install.bat` | 根据游戏注册表定位安装目录，部署同目录的运行依赖压缩包，记录清单并支持卸载；无需安装 Python。 |
-| `SDK安装包/oak2-sdk-v0.3.zip` | 安装脚本使用的 Oak2 SDK v0.3 原始发行包，不包含绘制 DLL 和注入器 EXE。 |
 | `vendor/oak2-sdk-v0.3.zip` | 项目保留的 Oak2 SDK v0.3 原始发行包，与安装包中的压缩包一致。 |
 
 ## 第三方依赖
