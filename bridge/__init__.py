@@ -28,6 +28,7 @@ PLAYER_GODMODE = 0x1
 PLAYER_INFINITE_HEALTH = 0x2
 PLAYER_INFINITE_ARMOR = 0x4
 PLAYER_OPTION_MASK = 0x00ffffff
+FILTER_FRIENDLIES = 0x01000000
 TELEPORT_REQUEST = 0x02000000
 AIM_TELEPORT_REQUEST = 0x04000000
 BOX_FLAG = 0x80000000
@@ -166,6 +167,10 @@ class Bridge:
         self.topology_cache = {}
         self.health_layouts = {}
         self.dead_actors_filtered = 0
+        self.filter_friendlies = False
+        self.team_library = None
+        self.friendly_attitude = None
+        self.team_errors = set()
         self.actor_ids = {}
         self.next_actor_id = 0
         self.pawn_ref = WeakPointer()
@@ -292,6 +297,38 @@ class Bridge:
             if before == after and not after & 1 and values[0] == CONFIG_MAGIC and values[1] == VERSION:
                 return values[7] & PLAYER_OPTION_MASK
         return 0
+
+    def filter_friendlies_requested(self):
+        for _ in range(3):
+            before = struct.unpack_from('<I', self.mapping, CONFIG_OFFSET + 8)[0]
+            if before & 1:
+                continue
+            values = CONFIG.unpack_from(self.mapping, CONFIG_OFFSET)
+            after = struct.unpack_from('<I', self.mapping, CONFIG_OFFSET + 8)[0]
+            if before == after and not after & 1 and values[0] == CONFIG_MAGIC and values[1] == VERSION:
+                return bool(values[7] & FILTER_FRIENDLIES)
+        return self.filter_friendlies
+
+    def is_friendly(self, local_pawn, actor):
+        try:
+            if self.team_library is None:
+                cls = unrealsdk.find_class('/Script/GbxAI.GbxTeamFunctionLibrary')
+                function = cls._find('GetAttitudeTowards')
+                values = enum_values(function._find_prop('ReturnValue').Enum)
+                if 'friendly' not in values:
+                    raise RuntimeError('GetAttitudeTowards has no friendly enum value')
+                self.friendly_attitude = values['friendly']
+                self.team_library = cls.ClassDefaultObject
+            attitude = self.team_library.GetAttitudeTowards(Perceiver=local_pawn, target=actor)
+            if isinstance(attitude, tuple):
+                attitude = attitude[0]
+            return int(attitude) == self.friendly_attitude
+        except Exception as error:
+            key = str(actor.Class.Name)
+            if key not in self.team_errors:
+                self.team_errors.add(key)
+                log(f'Team attitude unavailable for {key}: {type(error).__name__}: {error}')
+            return False
 
     def player_settings(self):
         for _ in range(3):
@@ -622,6 +659,8 @@ class Bridge:
             if actor is None or same_object(actor, local_pawn):
                 continue
             try:
+                if self.filter_friendlies and self.is_friendly(local_pawn, actor):
+                    continue
                 actor_class = getattr(actor, 'Class', None)
                 if actor_class is not None:
                     class_id = actor_class._get_address()
@@ -818,6 +857,12 @@ class Bridge:
                     log('Player protection failed: ' + traceback.format_exc())
                     self.last_error = now
         enabled, distance, limit, hz, teleport_requested = self.config()
+        filter_friendlies = self.filter_friendlies_requested()
+        if filter_friendlies != self.filter_friendlies:
+            self.filter_friendlies = filter_friendlies
+            self.last_scan = 0.0
+            if self.native is not None:
+                self.native.last_scan = 0.0
         if teleport_requested:
             try:
                 if self.player_protection is not None:

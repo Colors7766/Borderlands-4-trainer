@@ -14,6 +14,7 @@
 struct EspSettings {
     bool skeleton = true, boxes = true, names = false, levelDisplay = false;
     bool healthBars = true, armorBars = true, showDistance = false;
+    bool filterFriendlies = false;
     bool godMode = false, infiniteHealth = false, infiniteArmor = false;
     bool infiniteJump = false, infiniteGlide = false, noSkillCooldown = false;
     bool infiniteSkillDuration = false, noGrenadeCooldown = false, noToolCooldown = false;
@@ -36,6 +37,7 @@ struct EspSettings {
         file << "skeleton " << skeleton << "\nboxes " << boxes << "\nnames " << names << "\nlevel_display " << levelDisplay
              << "\nhealth_bars " << healthBars << "\narmor_bars " << armorBars << "\nshow_distance " << showDistance
              << "\ndistance " << distance
+             << "\nfilter_friendlies " << filterFriendlies
              << "\nskeleton_color " << skeletonColor.x << ' ' << skeletonColor.y << ' ' << skeletonColor.z << ' ' << skeletonColor.w
              << "\nbox_color " << boxColor.x << ' ' << boxColor.y << ' ' << boxColor.z << ' ' << boxColor.w
              << "\naim_enabled " << aimEnabled << "\naim_key " << aimKey << "\naim_part " << aimPart
@@ -70,6 +72,7 @@ struct EspSettings {
             else if (name == "armor_bars") file >> armorBars;
             else if (name == "show_distance") file >> showDistance;
             else if (name == "distance") file >> distance;
+            else if (name == "filter_friendlies") file >> filterFriendlies;
             else if (name == "aim_enabled") file >> aimEnabled;
             else if (name == "aim_key") file >> aimKey;
             else if (name == "aim_part") file >> aimPart;
@@ -245,6 +248,8 @@ inline bool DrawEspMenu(bool& open, EspSettings& settings, const EspUiStatus& st
                 ImGui::SameLine(220);
                 changed |= ImGui::Checkbox("显示护甲", &settings.armorBars);
                 changed |= ImGui::Checkbox("显示距离", &settings.showDistance);
+                ImGui::SameLine(220);
+                changed |= ImGui::Checkbox("过滤友军", &settings.filterFriendlies);
                 ImGui::SetNextItemWidth(280);
                 changed |= ImGui::SliderFloat("透视距离", &settings.distance, 10.0f, 500.0f, "%.0f 米");
                 ImGui::Spacing(); ImGui::Separator();
@@ -260,6 +265,8 @@ inline bool DrawEspMenu(bool& open, EspSettings& settings, const EspUiStatus& st
             if (ImGui::BeginTabItem("自瞄")) {
                 ImGui::Spacing();
                 changed |= ImGui::Checkbox("自瞄开关", &settings.aimEnabled);
+                ImGui::SameLine(220);
+                changed |= ImGui::Checkbox("显示自瞄 FOV", &settings.aimShowFov);
                 ImGui::TextUnformatted("自瞄热键"); ImGui::SameLine();
                 auto& capturing = CapturingAimKey();
                 static bool released = false;
@@ -278,7 +285,6 @@ inline bool DrawEspMenu(bool& open, EspSettings& settings, const EspUiStatus& st
                 changed |= ImGui::SliderFloat("自瞄距离", &settings.aimDistance, 10.0f, 500.0f, "%.0f 米");
                 ImGui::SetNextItemWidth(280);
                 changed |= ImGui::SliderFloat("自瞄 FOV", &settings.aimFov, 1.0f, 45.0f, "%.1f 度");
-                changed |= ImGui::Checkbox("显示自瞄 FOV", &settings.aimShowFov);
                 ImGui::SetNextItemWidth(280);
                 changed |= ImGui::Combo("自瞄部位", &settings.aimPart, "头部\0颈部\0胸部\0骨盆\0");
                 ImGui::EndTabItem();
@@ -296,8 +302,8 @@ inline bool DrawEspMenu(bool& open, EspSettings& settings, const EspUiStatus& st
                 changed |= ImGui::Checkbox("技能无冷却", &settings.noSkillCooldown);
                 changed |= ImGui::Checkbox("无限技能持续时间", &settings.infiniteSkillDuration);
                 ImGui::SameLine(220);
-                changed |= ImGui::Checkbox("手雷无冷却", &settings.noGrenadeCooldown);
                 changed |= ImGui::Checkbox("工具无冷却", &settings.noToolCooldown);
+                changed |= ImGui::Checkbox("手雷无冷却", &settings.noGrenadeCooldown);
                 ImGui::TextUnformatted("传送到标记点"); ImGui::SameLine();
                 auto& teleportCapturing = CapturingTeleportKey();
                 static bool teleportReleased = false;

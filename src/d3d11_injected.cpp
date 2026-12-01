@@ -497,7 +497,7 @@ static DWORD RunOverlay() {
                 lastConnect = GetTickCount64();
                 connected = shared.Open(game.pid);
                 if (connected) {
-                    esp::WriteConfig(shared.view, NeedsTargets(settings), TargetDistance(settings));
+                    esp::WriteConfig(shared.view, NeedsTargets(settings), TargetDistance(settings), settings.filterFriendlies);
                     esp::WritePlayerOptions(shared.view, PlayerOptionBits(settings));
                     esp::WritePlayerSettings(shared.view, PlayerFeatureBits(settings), settings.moveSpeedScale,
                         settings.playerTimeScale, settings.jumpHeightScale);
@@ -523,7 +523,7 @@ static DWORD RunOverlay() {
                     dropRateHook.SetEnabled(settings.maxDropRate);
                     dropQualityHook.SetEnabled(settings.maxDropQuality);
                     if (shared.view) esp::WriteConfig(shared.view,
-                        NeedsTargets(settings), TargetDistance(settings));
+                        NeedsTargets(settings), TargetDistance(settings), settings.filterFriendlies);
                     if (shared.view) esp::WritePlayerOptions(shared.view, PlayerOptionBits(settings));
                     if (shared.view) esp::WritePlayerSettings(shared.view, PlayerFeatureBits(settings), settings.moveSpeedScale,
                         settings.playerTimeScale, settings.jumpHeightScale);

@@ -12,6 +12,7 @@ constexpr uint32_t Version = 6;
 constexpr uint32_t BoxFlag = 0x80000000u;
 constexpr uint32_t HeadFlag = 0x40000000u;
 constexpr uint32_t VitalsFlag = 0x80000000u;
+constexpr uint32_t FilterFriendlies = 0x01000000u;
 constexpr uint32_t TeleportRequest = 0x02000000u;
 constexpr uint32_t AimTeleportRequest = 0x04000000u;
 constexpr uint32_t ShutdownRequest = 0x80000000u;
@@ -130,7 +131,7 @@ inline bool ReadSnapshot(const void* view, DWORD pid, Snapshot& out) {
     return false;
 }
 
-inline void WriteConfig(void* mapping, bool enabled, float distance) {
+inline void WriteConfig(void* mapping, bool enabled, float distance, bool filterFriendlies) {
     auto* config = reinterpret_cast<Config*>(static_cast<char*>(mapping) + ConfigOffset);
     if (config->magic != ConfigMagic || config->version != Version) return;
     auto* seq = reinterpret_cast<volatile LONG*>(&config->sequence);
@@ -139,6 +140,7 @@ inline void WriteConfig(void* mapping, bool enabled, float distance) {
     InterlockedExchange(seq, next | 1);
     config->enabled = enabled ? 1u : 0u;
     config->maxDistance = distance;
+    config->reserved = (config->reserved & ~FilterFriendlies) | (filterFriendlies ? FilterFriendlies : 0u);
     MemoryBarrier();
     InterlockedExchange(seq, next);
 }
@@ -166,7 +168,7 @@ inline void WritePlayerOptions(void* mapping, uint32_t options) {
     const LONG current = InterlockedCompareExchange(seq, 0, 0);
     const LONG next = (current + 2) & ~1L;
     InterlockedExchange(seq, next | 1);
-    config->reserved = (config->reserved & (ShutdownRequest | ShutdownAck | TeleportRequest | AimTeleportRequest)) | (options & PlayerOptionMask);
+    config->reserved = (config->reserved & (ShutdownRequest | ShutdownAck | TeleportRequest | AimTeleportRequest | FilterFriendlies)) | (options & PlayerOptionMask);
     MemoryBarrier();
     InterlockedExchange(seq, next);
 }
