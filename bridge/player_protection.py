@@ -41,6 +41,7 @@ class PlayerProtection:
         self.no_reload_enabled = False
         self.logged_currency_types = set()
         self.pending_currency_edits = {}
+        self.pending_waypoint = None
         try:
             from unrealsdk.hooks import Type, add_hook, has_hook
             add_hook(self.reload_hook_path, Type.PRE, self.reload_hook_id, self._block_local_ammo_consume)
@@ -201,12 +202,105 @@ class PlayerProtection:
         if not all(math.isfinite(value) for value in location):
             self.log('Waypoint teleport skipped: marker location is not finite')
             return False
+        return self._queue_waypoint(pc, pawn, current_world, location)
+
+    def _queue_waypoint(self, pc, pawn, current_world, location):
+        self._clear_waypoint()
+        import unrealsdk
+        source_actor = None
+        try:
+            source_location = unrealsdk.make_struct('/Script/CoreUObject.Vector',
+                X=location[0], Y=location[1], Z=float(pawn.K2_GetActorLocation().Z))
+            identity = unrealsdk.make_struct('/Script/CoreUObject.Transform',
+                Rotation=unrealsdk.make_struct('/Script/CoreUObject.Quat', X=0.0, Y=0.0, Z=0.0, W=1.0),
+                Translation=source_location,
+                Scale3D=unrealsdk.make_struct('/Script/CoreUObject.Vector', X=1.0, Y=1.0, Z=1.0))
+            statics = unrealsdk.find_class('/Script/Engine.GameplayStatics').ClassDefaultObject
+            source_actor = statics.BeginDeferredActorSpawnFromClass(WorldContextObject=pc,
+                ActorClass=unrealsdk.find_class('/Script/Engine.Actor'), SpawnTransform=identity,
+                CollisionHandlingOverride=1, owner=None, TransformScaleMethod=0)
+            if isinstance(source_actor, tuple):
+                source_actor = source_actor[0]
+            if source_actor is None:
+                raise RuntimeError('Could not create waypoint streaming source')
+            source_actor = statics.FinishSpawningActor(Actor=source_actor, SpawnTransform=identity,
+                TransformScaleMethod=0)
+            if isinstance(source_actor, tuple):
+                source_actor = source_actor[0]
+            source_actor.SetLifeSpan(InLifespan=20.0)
+            source_actor.AddComponentByClass(Class=unrealsdk.find_class('/Script/Engine.SceneComponent'),
+                bManualAttachment=False, RelativeTransform=identity, bDeferredFinish=False)
+            source_actor.K2_SetActorLocation(NewLocation=source_location, bSweep=False,
+                SweepHitResult=unrealsdk.make_struct('/Script/Engine.HitResult'), bTeleport=True)
+            actual_source = source_actor.K2_GetActorLocation()
+            if math.dist((actual_source.X, actual_source.Y, actual_source.Z),
+                         (source_location.X, source_location.Y, source_location.Z)) > 1.0:
+                raise RuntimeError('Waypoint streaming source location was not applied')
+            source_class = unrealsdk.find_class('/Script/Engine.WorldPartitionStreamingSourceComponent')
+            source = source_actor.AddComponentByClass(Class=source_class, bManualAttachment=False,
+                RelativeTransform=identity, bDeferredFinish=False)
+            if isinstance(source, tuple):
+                source = source[0]
+            state_enum = source_class._find_prop('TargetState').Enum._as_py()
+            activated = next(value for name, value in state_enum.__members__.items()
+                             if name.casefold() == 'activated')
+            source.TargetState = activated
+            source.EnableStreamingSource()
+            if not source.IsStreamingSourceEnabled():
+                raise RuntimeError('Waypoint streaming source did not enable')
+            self.pending_waypoint = dict(actor=source_actor, source=source, location=location,
+                pawn=pawn._get_address(), world=current_world._get_address(), started=time.monotonic(),
+                sample_time=0.0, ground=None, phase='loading', origin=pawn.K2_GetActorLocation(),
+                rotation=pawn.K2_GetActorRotation())
+        except Exception:
+            if source_actor is not None:
+                source_actor.K2_DestroyActor()
+            raise
+        self.log(f'Waypoint teleport queued: marker={location}; waiting for target world cells')
+        return True
+
+    def _clear_waypoint(self):
+        pending = self.pending_waypoint
+        self.pending_waypoint = None
+        if pending is not None:
+            try:
+                pending['source'].DisableStreamingSource()
+                pending['actor'].K2_DestroyActor()
+            except Exception as error:
+                self.log(f'Waypoint streaming cleanup failed: {error}')
+
+    def _poll_waypoint(self):
+        pending = self.pending_waypoint
+        if pending is None:
+            return
+        now = time.monotonic()
+        pc = self.get_pc(possibly_loading=True)
+        pawn = None if pc is None else pc.Pawn
+        if (pawn is None or pawn._get_address() != pending['pawn'] or
+                pawn.GetLevel().Outer._get_address() != pending['world']):
+            self._clear_waypoint()
+            return
+        if now - pending['started'] > 15.0:
+            self.log('Waypoint teleport cancelled: target terrain did not become ready')
+            self._clear_waypoint()
+            return
+        if pending['phase'] == 'arrived':
+            if now - pending['arrived'] >= 1.0:
+                self._clear_waypoint()
+            return
+        if now - pending['started'] < 0.5 or now - pending['sample_time'] < 0.2:
+            return
+        pending['sample_time'] = now
+        if not pending['source'].IsStreamingCompleted():
+            pending['ground'] = None
+            return
         capsule = pawn.CapsuleComponent
         half_height = float(capsule.GetScaledCapsuleHalfHeight())
         radius = float(capsule.GetScaledCapsuleRadius())
         if not math.isfinite(half_height) or half_height <= 0.0 or not math.isfinite(radius) or radius <= 0.0:
             raise RuntimeError('Player capsule half-height is invalid')
         import unrealsdk
+        location = pending['location']
         vector = lambda z: unrealsdk.make_struct('/Script/CoreUObject.Vector',
             X=location[0], Y=location[1], Z=z)
         transparent = unrealsdk.make_struct('/Script/CoreUObject.LinearColor', R=0.0, G=0.0, B=0.0, A=0.0)
@@ -221,17 +315,48 @@ class PlayerProtection:
             raise TypeError(f'Unexpected SDK CapsuleTraceSingleByProfile result: {result!r}')
         hit = next((value for value in reversed(result)
                     if hasattr(value, 'ImpactNormal') and hasattr(value, 'Location')), None)
-        if not bool(result[0]) or hit is None or float(hit.ImpactNormal.Z) < 0.5:
-            self.log('Waypoint teleport skipped: no walkable ground hit under marker')
-            return False
+        if (not bool(result[0]) or hit is None or not bool(hit.bBlockingHit) or
+                bool(hit.bStartPenetrating) or float(hit.ImpactNormal.Z) < 0.5):
+            pending['ground'] = None
+            return
         hit_location = hit.Location
+        ground = (float(hit_location.X), float(hit_location.Y), float(hit_location.Z))
+        component = hit.Component
+        if (component is None or not all(math.isfinite(value) for value in ground) or
+                not (component.Class._inherits(unrealsdk.find_class('/Script/Engine.StaticMeshComponent')) or
+                     component.Class._inherits(unrealsdk.find_class('/Script/Landscape.LandscapeHeightfieldCollisionComponent')))):
+            pending['ground'] = None
+            return
+        previous_ground = pending['ground']
+        pending['ground'] = ground
+        if previous_ground is None or math.dist(previous_ground, ground) > 2.0:
+            return
         destination = unrealsdk.make_struct('/Script/CoreUObject.Vector',
-            X=float(hit_location.X), Y=float(hit_location.Y), Z=float(hit_location.Z) + 5.0)
-        result = pawn.K2_TeleportTo(DestLocation=destination, DestRotation=pawn.K2_GetActorRotation())
+            X=ground[0], Y=ground[1], Z=ground[2] + 5.0)
+        result = pawn.K2_SetActorLocation(NewLocation=destination, bSweep=False,
+            SweepHitResult=unrealsdk.make_struct('/Script/Engine.HitResult'), bTeleport=True)
         success = bool(result[0] if isinstance(result, tuple) else result)
-        self.log(f'Waypoint teleport {"succeeded" if success else "failed"}: marker={location}; '
-                 f'ground_z={float(hit_location.Z):.2f}; capsule_half_height={half_height:.2f}')
-        return success
+        if success:
+            movement = getattr(pawn, 'OakCharacterMovement', None)
+            if movement is not None:
+                movement.StopMovementImmediately()
+            actual = pawn.K2_GetActorLocation()
+            actual_position = (float(actual.X), float(actual.Y), float(actual.Z))
+            if (not all(math.isfinite(value) for value in actual_position) or
+                    math.dist(actual_position[:2], ground[:2]) > radius or actual_position[2] < ground[2] - 2.0):
+                pawn.K2_TeleportTo(DestLocation=pending['origin'], DestRotation=pending['rotation'])
+                self.log(f'Waypoint teleport rolled back: marker={location}; ground={ground}; '
+                         f'actual={actual_position}; radius={radius}; half_height={half_height}; '
+                         f'normal={hit.ImpactNormal}; impact={hit.ImpactPoint}')
+                self._clear_waypoint()
+                return
+            pending['phase'] = 'arrived'
+            pending['arrived'] = now
+            self.log(f'Waypoint teleport succeeded: marker={location}; ground_z={ground[2]:.2f}; '
+                     f'actual={actual_position}; streamed=True; component={component}')
+        else:
+            self.log(f'Waypoint teleport failed: marker={location}; verified_ground={ground}')
+            self._clear_waypoint()
 
     def teleport_to_aimed_location(self):
         pc = self.get_pc(possibly_loading=True)
@@ -354,6 +479,12 @@ class PlayerProtection:
         self.no_reload_enabled = False
 
     def tick(self, options, player_settings=(0, 1.0, 1.0, 1.0)):
+        if self.pending_waypoint is not None:
+            try:
+                self._poll_waypoint()
+            except Exception as error:
+                self.log(f'Waypoint teleport cancelled: {type(error).__name__}: {error}')
+                self._clear_waypoint()
         options &= 0x00ffffff
         features, move_speed, player_time, jump_height = player_settings
         movement_active = (features != 0 or abs(move_speed - 1.0) > 1e-5 or
@@ -848,6 +979,7 @@ class PlayerProtection:
                     self.log(f'Player resource restore failed: {error}')
 
     def close(self):
+        self._clear_waypoint()
         self._restore()
         if self.jump_pre_registered or self.jump_post_registered:
             try:
