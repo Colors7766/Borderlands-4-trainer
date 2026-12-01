@@ -120,6 +120,7 @@ class NativeRegistry:
         self.mapping = mmap.mmap(-1, SIZE, tagname=f'Local\\BL4BorderlandsESP_Native_{os.getpid()}')
         self.sequence = 0
         self.validated = {}
+        self.validation_failures = set()
         self.last_scan = 0
         self.descriptors = []
         self.camera_key = None
@@ -137,6 +138,7 @@ class NativeRegistry:
             self.mapping.close()
             self.mapping = None
         self.validated.clear()
+        self.validation_failures.clear()
         self.descriptors.clear()
         self.health_layouts.clear()
 
@@ -322,16 +324,23 @@ class NativeRegistry:
                     try:
                         self.validated[identity_key] = self.validate(bridge, actor, mesh, record, data, pc, cm, width, height, pov_offset,
                             health_offset, dead_value, death_offset, alive_death_type)
+                        self.validation_failures.discard(identity_key)
                     except Exception as error:
-                        self.validated[identity_key] = None
-                        self.log(f'Native mesh skipped: {actor.Name}: {error}')
-                descriptor = self.validated[identity_key]
+                        # A newly spawned pawn can expose its mesh before its pose
+                        # buffers are ready. Do not permanently cache that transient
+                        # validation failure; retry it on the next discovery pass.
+                        if identity_key not in self.validation_failures:
+                            self.validation_failures.add(identity_key)
+                            self.log(f'Native mesh validation deferred: {actor.Name}: {error}')
+                        continue
+                descriptor = self.validated.get(identity_key)
                 if descriptor is not None:
                     descriptor = with_display_name(descriptor, record[7])
                     descriptor = with_vitals(descriptor, record[8], record[9], record[10], record[11])
                     self.validated[identity_key] = descriptor
                     descriptors.append(descriptor)
             self.validated = {key:value for key,value in self.validated.items() if key in active}
+            self.validation_failures.intersection_update(active)
             self.restore_pose_updates(active_meshes)
             self.descriptors = descriptors
         self.publish(camera, camera_class, camera_index, pov_offset, width, height)

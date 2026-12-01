@@ -128,11 +128,26 @@ def health_layout(actor_class):
         death_prop, death_none = None, 0xff
     return prop, values['dead'], death_prop, death_none
 
-def body_edges(names, parents):
+def body_edges(names, parents, force_non_humanoid=False):
     """Select anatomical branches, retaining each rig's actual parent hierarchy."""
     lookup = {name: i for i, name in enumerate(names)}
     parent_ids = [lookup.get(parent) for parent in parents]
     compact = [re.sub(r"[^a-z0-9]", "", name.lower()) for name in names]
+
+    quadruped = all(f'{side}{end}foot' in compact
+                    for side in ('l', 'r') for end in ('front', 'back'))
+    if force_non_humanoid or quadruped:
+        # Match complete bone roles from the captured Beast rig. Substring
+        # matching mistakes Hammerhead_Trunk for Head and Footstep for Foot.
+        # Root, Chest, toes and all variant attachments are not body joints.
+        selected = {index for index, name in enumerate(compact) if
+                    re.fullmatch(r'(?:hips?|pelvis|spine\d*|neck\d*|head\d*|tail\d*)', name) or
+                    re.fullmatch(r'[lr](?:front|back|fore|hind|rear)(?:clav|hip|thigh|shin|calf|ankle|foot|paw|hoof)\d*', name)}
+        # Preserve only actual parent-child links, never reconnect through a
+        # discarded attachment, IK or helper branch.
+        return [(parent_ids[child], child) for child in sorted(selected)
+                if parent_ids[child] in selected]
+
     helpers = ("camera", "weapon", "backarm", "jawline", "necksupport", "footstep", "kneepole", "polevector", "toroot",
                "twist", "aux", "shield", "cape", "skirt", "tassle", "tassel",
                "backpack", "cloth", "hair", "socket", "attach", "object", "control",
@@ -248,7 +263,7 @@ class Bridge:
         atexit.register(self.stop)
         self.mapping = mmap.mmap(-1, MAPPING_SIZE, tagname=f"Local\\BL4BorderlandsESP_{os.getpid()}")
         self.mapping[CONFIG_OFFSET:PLAYER_SETTINGS_OFFSET] = CONFIG.pack(
-            CONFIG_MAGIC, VERSION, 0, 1, 150.0, 32, DEFAULT_UPDATE_HZ, 0)
+            CONFIG_MAGIC, VERSION, 0, 1, 150.0, 64, DEFAULT_UPDATE_HZ, 0)
         PLAYER_SETTINGS.pack_into(self.mapping, PLAYER_SETTINGS_OFFSET, 0, 1.0, 1.0, 1.0)
         INVENTORY_TRANSFER.pack_into(self.mapping, INVENTORY_OFFSET, *([0] * 7))
         self.publish(0, 0, (), 0, 1, "Waiting for a loaded character")
@@ -366,7 +381,7 @@ class Bridge:
             if magic == CONFIG_MAGIC and version == VERSION and math.isfinite(distance) and math.isfinite(hz):
                 return (bool(enabled), max(10.0, min(distance, 500.0)), max(1, min(limit, 64)),
                         max(5.0, min(hz, 240.0)), bool(control & TELEPORT_REQUEST))
-        return True, 150.0, 32, DEFAULT_UPDATE_HZ, False, False
+        return True, 150.0, 64, DEFAULT_UPDATE_HZ, False
 
     def aim_teleport_requested(self):
         for _ in range(3):
@@ -718,7 +733,10 @@ class Bridge:
                 else:
                     names = [str(mesh.GetBoneName(BoneIndex=i)) for i in range(count)]
                     parents = [str(mesh.GetParentBone(BoneName=name)) for name in names]
-                    edges = body_edges(names, parents)
+                    force_non_humanoid = str(getattr(actor, 'Name', '')).casefold().startswith('char_beast')
+                    edges = body_edges(names, parents, force_non_humanoid)
+                    if force_non_humanoid:
+                        log(f'Non-humanoid topology: actor={actor.Name}; bones={count}; edges={len(edges)}')
                     normalized = [re.sub(r"[^a-z0-9]", "", name.lower()) for name in names]
                     head_edge = next((edge for edge in edges
                                       if normalized[edge[1]] in ("head", "bhead", "head01", "head1")), None)
