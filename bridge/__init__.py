@@ -128,84 +128,23 @@ def health_layout(actor_class):
         death_prop, death_none = None, 0xff
     return prop, values['dead'], death_prop, death_none
 
-def body_edges(names, parents, force_non_humanoid=False):
-    """Select anatomical branches, retaining each rig's actual parent hierarchy."""
+def body_edges(names, parents):
+    """Draw only complete body-joint names and their actual parent links."""
     lookup = {name: i for i, name in enumerate(names)}
     parent_ids = [lookup.get(parent) for parent in parents]
     compact = [re.sub(r"[^a-z0-9]", "", name.lower()) for name in names]
 
-    quadruped = all(f'{side}{end}foot' in compact
-                    for side in ('l', 'r') for end in ('front', 'back'))
-    if force_non_humanoid or quadruped:
-        # Match complete bone roles from the captured Beast rig. Substring
-        # matching mistakes Hammerhead_Trunk for Head and Footstep for Foot.
-        # Root, Chest, toes and all variant attachments are not body joints.
-        selected = {index for index, name in enumerate(compact) if
-                    re.fullmatch(r'(?:hips?|pelvis|spine\d*|neck\d*|head\d*|tail\d*)', name) or
-                    re.fullmatch(r'[lr](?:front|back|fore|hind|rear)(?:clav|hip|thigh|shin|calf|ankle|foot|paw|hoof)\d*', name)}
-        # Preserve only actual parent-child links, never reconnect through a
-        # discarded attachment, IK or helper branch.
-        return [(parent_ids[child], child) for child in sorted(selected)
-                if parent_ids[child] in selected]
-
-    helpers = ("camera", "weapon", "backarm", "jawline", "necksupport", "footstep", "kneepole", "polevector", "toroot",
-               "twist", "aux", "shield", "cape", "skirt", "tassle", "tassel",
-               "backpack", "cloth", "hair", "socket", "attach", "object", "control",
-               "thumb", "index", "middle", "ring", "pinky", "finger", "eyelid",
-               "eyebrow", "eyeball", "teeth", "tongue", "lip", "muzzle", "face", "jaw", "chin",
-               "chest", "thorax", "fx", "armor", "boil", "tentacle", "wing", "antenna",
-               "fin", "beastmode", "corrector", "phasecat", "cartilage", "neckfat", "plate",
-               "ltail", "rtail", "aquatail")
-    excluded = {i for i, name in enumerate(compact)
-                if any(part in name for part in helpers) or "ik" in name or name.startswith("vb")}
-    # Control branches may contain names such as L_Elbow: never reconnect these
-    # to the torso just because the control parent itself was removed.
-    branch_roots = {i for i, name in enumerate(compact)
-                    if any(part in name for part in ("camera", "weapon", "backarm", "jawline", "necksupport", "toroot", "kneepole", "control", "face", "jaw", "chin", "chest", "thorax",
-                                                     "armor", "boil", "tentacle", "wing", "antenna", "fin", "beastmode", "corrector", "phasecat", "cartilage", "neckfat", "plate",
-                                                     "ltail", "rtail", "aquatail"))
-                    or "ik" in name or name.startswith("vb")}
-    for index in range(len(names)):
-        ancestor = parent_ids[index]
-        visited = {index}
-        while ancestor is not None and ancestor not in visited:
-            if ancestor in branch_roots:
-                excluded.add(index)
-                break
-            visited.add(ancestor)
-            ancestor = parent_ids[ancestor]
-    anatomy = ("hip", "pelvis", "spine", "neck", "head", "clav", "shoulder", "chest",
-               "abdomen", "thorax", "body", "waist", "arm", "hand", "thigh", "calf",
-               "shin", "foot", "toe", "tail", "leg", "paw", "hoof", "knee", "elbow", "wrist", "ankle")
-    anatomical = {i for i, name in enumerate(compact)
-                  if i not in excluded and any(part in name for part in anatomy)}
-    # Recognized anatomy keeps the torso and limb branches; unknown naming still
-    # falls back to the cleaned native hierarchy.
-    selected = anatomical if len(anatomical) >= 2 else set(range(len(names))) - excluded
-    has_pelvis = any(name in ("hips", "hip", "pelvis", "spinebase") for name in compact)
-    for index in tuple(selected):
-        ancestor = parent_ids[index]
-        visited = {index}
-        while ancestor is not None and ancestor not in visited:
-            if ancestor in branch_roots:
-                break
-            if has_pelvis and compact[ancestor] == "root":
-                break
-            if ancestor not in excluded:
-                selected.add(ancestor)
-            visited.add(ancestor)
-            ancestor = parent_ids[ancestor]
-    edges = []
-    for child in sorted(selected):
-        ancestor = parent_ids[child]
-        visited = {child}
-        while ancestor is not None and ancestor not in visited:
-            if ancestor in selected:
-                edges.append((ancestor, child))
-                break
-            visited.add(ancestor)
-            ancestor = parent_ids[ancestor]
-    return edges
+    # One full-name rule for every enemy. Never select HeadWrap, HipStrap,
+    # Hammerhead_Trunk, Footstep, Foot_to_Root, or weapon/IK/helper variants
+    # merely because their names contain an anatomical word.
+    axial = r'(?:hips?|pelvis|spine\d*|neck\d*|head\d*|tail\d*|offset|body|core|center|centre|chassis|torso)'
+    limb = r'[lr](?:front|back|fore|hind|rear)?(?:clav|clavicle|hip|shoulder|upperarm|forearm|lowerarm|hand|thigh|shin|calf|leg|knee|ankle|foot|paw|hoof)\d*'
+    selected = {index for index, name in enumerate(compact)
+                if re.fullmatch(axial, name) or re.fullmatch(limb, name)}
+    # Both endpoints must match. Do not reconnect through discarded branches,
+    # include arbitrary ancestors, or fall back to an unknown rig's whole tree.
+    return [(parent_ids[child], child) for child in sorted(selected)
+            if parent_ids[child] in selected and parent_ids[child] != child]
 
 
 class Bridge:
@@ -733,10 +672,8 @@ class Bridge:
                 else:
                     names = [str(mesh.GetBoneName(BoneIndex=i)) for i in range(count)]
                     parents = [str(mesh.GetParentBone(BoneName=name)) for name in names]
-                    force_non_humanoid = str(getattr(actor, 'Name', '')).casefold().startswith('char_beast')
-                    edges = body_edges(names, parents, force_non_humanoid)
-                    if force_non_humanoid:
-                        log(f'Non-humanoid topology: actor={actor.Name}; bones={count}; edges={len(edges)}')
+                    edges = body_edges(names, parents)
+                    log(f'Exact-name topology: actor={actor.Name}; bones={count}; edges={len(edges)}')
                     normalized = [re.sub(r"[^a-z0-9]", "", name.lower()) for name in names]
                     head_edge = next((edge for edge in edges
                                       if normalized[edge[1]] in ("head", "bhead", "head01", "head1")), None)

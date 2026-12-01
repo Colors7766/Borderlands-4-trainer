@@ -279,12 +279,25 @@ class PlayerProtection:
             self.log('Aim teleport skipped: crosshair hit location is not finite')
             return False
 
+        normal = (float(hit.ImpactNormal.X), float(hit.ImpactNormal.Y), float(hit.ImpactNormal.Z))
+        if not all(math.isfinite(value) for value in normal):
+            self.log('Aim teleport skipped: crosshair hit normal is not finite')
+            return False
+        normal_length = math.sqrt(sum(value * value for value in normal))
+        normal_z = normal[2] / normal_length if normal_length > 0.0 else 0.0
+        destination_z = target[2]
+        if normal_z >= 0.5:
+            # TeleportTo expects the capsule centre, not the point under its
+            # feet. Keep the aimed X/Y and clear the hit surface locally; the
+            # radius/normal term also prevents sinking into sloped ground.
+            destination_z += max(0.0, half_height - radius) + (radius + 5.0) / normal_z
         destination = unrealsdk.make_struct('/Script/CoreUObject.Vector',
-            X=target[0], Y=target[1], Z=target[2])
+            X=target[0], Y=target[1], Z=destination_z)
         result = pawn.K2_TeleportTo(DestLocation=destination, DestRotation=pawn.K2_GetActorRotation())
         success = bool(result[0] if isinstance(result, tuple) else result)
         self.log(f'Aim teleport {"succeeded" if success else "failed"}: target={target}; '
-                 f'destination={target}; capsule_half_height={half_height:.2f}')
+                 f'destination={(target[0], target[1], destination_z)}; '
+                 f'normal_z={normal_z:.3f}; capsule_half_height={half_height:.2f}')
         return success
 
     @staticmethod
