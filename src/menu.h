@@ -17,6 +17,7 @@ struct EspSettings {
     bool filterFriendlies = false;
     bool godMode = false, infiniteHealth = false, infiniteArmor = false;
     bool infiniteJump = false, infiniteGlide = false, noSkillCooldown = false;
+    bool flightEnabled = false;
     bool infiniteSkillDuration = false, noGrenadeCooldown = false, noToolCooldown = false;
     float moveSpeedScale = 1.0f, playerTimeScale = 1.0f, jumpHeightScale = 1.0f;
     bool infiniteAmmo = false, noReload = false, noSpread = false, noRecoil = false;
@@ -29,6 +30,7 @@ struct EspSettings {
     int aimKey = VK_RBUTTON, aimPart = 0;
     int teleportKey = VK_F6;
     int aimTeleportKey = VK_F7;
+    int flightKey = VK_F8;
     float aimDistance = 150.0f, aimFov = 8.0f;
     ImVec4 skeletonColor{0.25f, 1.0f, 0.4f, 1.0f};
     ImVec4 boxColor{1.0f, 0.5f, 0.15f, 1.0f};
@@ -43,6 +45,7 @@ struct EspSettings {
              << "\naim_enabled " << aimEnabled << "\naim_key " << aimKey << "\naim_part " << aimPart
              << "\nteleport_key " << teleportKey
              << "\naim_teleport_key " << aimTeleportKey
+             << "\nflight_enabled " << flightEnabled << "\nflight_key " << flightKey
              << "\naim_distance " << aimDistance << "\naim_fov " << aimFov << "\naim_show_fov " << aimShowFov
              << "\ngod_mode " << godMode << "\ninfinite_health " << infiniteHealth
              << "\ninfinite_armor " << infiniteArmor
@@ -78,6 +81,8 @@ struct EspSettings {
             else if (name == "aim_part") file >> aimPart;
             else if (name == "teleport_key") file >> teleportKey;
             else if (name == "aim_teleport_key") file >> aimTeleportKey;
+            else if (name == "flight_enabled") file >> flightEnabled;
+            else if (name == "flight_key") file >> flightKey;
             else if (name == "aim_distance") file >> aimDistance;
             else if (name == "aim_fov") file >> aimFov;
             else if (name == "aim_show_fov") file >> aimShowFov;
@@ -119,6 +124,8 @@ struct EspSettings {
             teleportKey = VK_F6;
         if (aimTeleportKey < 1 || aimTeleportKey > 254 || aimTeleportKey == VK_INSERT || aimTeleportKey == VK_END)
             aimTeleportKey = VK_F7;
+        if (flightKey < 1 || flightKey > 254 || flightKey == VK_INSERT || flightKey == VK_END)
+            flightKey = VK_F8;
         for (ImVec4* color : {&skeletonColor, &boxColor})
             for (float* component : {&color->x, &color->y, &color->z, &color->w})
                 *component = std::isfinite(*component) ? std::clamp(*component, 0.0f, 1.0f) : 1.0f;
@@ -148,11 +155,13 @@ inline uint32_t PlayerFeatureBits(const EspSettings& s) {
         (s.noSkillCooldown ? esp::PlayerNoSkillCooldown : 0u) |
         (s.infiniteSkillDuration ? esp::PlayerInfiniteSkillDuration : 0u) |
         (s.noGrenadeCooldown ? esp::PlayerNoGrenadeCooldown : 0u) |
-        (s.noToolCooldown ? esp::PlayerNoToolCooldown : 0u);
+        (s.noToolCooldown ? esp::PlayerNoToolCooldown : 0u) |
+        (s.flightEnabled ? esp::PlayerFlight : 0u);
 }
 inline bool& CapturingAimKey() { static bool capturing = false; return capturing; }
 inline bool& CapturingTeleportKey() { static bool capturing = false; return capturing; }
 inline bool& CapturingAimTeleportKey() { static bool capturing = false; return capturing; }
+inline bool& CapturingFlightKey() { static bool capturing = false; return capturing; }
 inline RECT* InventoryInputRects() { static RECT rects[2]{}; return rects; }
 inline bool* InventoryEditingState() { static bool active[2]{}; return active; }
 inline bool IsInventoryInputAtCursor(HWND hwnd) {
@@ -304,6 +313,24 @@ inline bool DrawEspMenu(bool& open, EspSettings& settings, const EspUiStatus& st
                 ImGui::SameLine(220);
                 changed |= ImGui::Checkbox("工具无冷却", &settings.noToolCooldown);
                 changed |= ImGui::Checkbox("手雷无冷却", &settings.noGrenadeCooldown);
+                ImGui::SameLine(220);
+                changed |= ImGui::Checkbox("飞天", &settings.flightEnabled);
+                ImGui::SameLine();
+                auto& flightCapturing = CapturingFlightKey();
+                static bool flightReleased = false;
+                const auto flightLabel = flightCapturing ? std::string("按新热键") : AimKeyLabel(settings.flightKey);
+                if (ImGui::Button((flightLabel + "##flight_key").c_str(), ImVec2(80, 0))) {
+                    flightCapturing = true; flightReleased = false;
+                }
+                if (flightCapturing) {
+                    int held = 0;
+                    for (int key = 1; key < 255; ++key) if (GetAsyncKeyState(key) & 0x8000) { held = key; break; }
+                    if (!held) flightReleased = true;
+                    else if (flightReleased && held == VK_ESCAPE) flightCapturing = false;
+                    else if (flightReleased && held != VK_INSERT && held != VK_END) {
+                        settings.flightKey = held; flightCapturing = false; changed = true;
+                    }
+                }
                 ImGui::TextUnformatted("传送到标记点"); ImGui::SameLine();
                 auto& teleportCapturing = CapturingTeleportKey();
                 static bool teleportReleased = false;

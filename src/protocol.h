@@ -32,6 +32,7 @@ constexpr uint32_t PlayerNoSkillCooldown = 0x04u;
 constexpr uint32_t PlayerInfiniteSkillDuration = 0x08u;
 constexpr uint32_t PlayerNoGrenadeCooldown = 0x10u;
 constexpr uint32_t PlayerNoToolCooldown = 0x20u;
+constexpr uint32_t PlayerFlight = 0x40u;
 constexpr uint32_t PlayerOptionMask = 0x00ffffffu;
 constexpr size_t MaxSegments = 8192;
 constexpr size_t MaxNames = 64;

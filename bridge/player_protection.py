@@ -42,6 +42,8 @@ class PlayerProtection:
         self.logged_currency_types = set()
         self.pending_currency_edits = {}
         self.pending_waypoint = None
+        self.saved_movement_mode = None
+        self.saved_actor_collision = None
         try:
             from unrealsdk.hooks import Type, add_hook, has_hook
             add_hook(self.reload_hook_path, Type.PRE, self.reload_hook_id, self._block_local_ammo_consume)
@@ -305,16 +307,35 @@ class PlayerProtection:
             X=location[0], Y=location[1], Z=z)
         transparent = unrealsdk.make_struct('/Script/CoreUObject.LinearColor', R=0.0, G=0.0, B=0.0, A=0.0)
         trace = unrealsdk.find_class('/Script/Engine.KismetSystemLibrary').ClassDefaultObject
-        result = trace.CapsuleTraceSingleByProfile(
-            WorldContextObject=pc, Start=vector(location[2] + 100000.0), End=vector(location[2] - 100000.0),
-            Radius=radius, HalfHeight=half_height, ProfileName=capsule.GetCollisionProfileName(),
-            bTraceComplex=False, ActorsToIgnore=[pawn], DrawDebugType=0,
-            OutHit=unrealsdk.make_struct('/Script/Engine.HitResult'), bIgnoreSelf=True,
-            TraceColor=transparent, TraceHitColor=transparent, DrawTime=0.0)
-        if not isinstance(result, tuple):
-            raise TypeError(f'Unexpected SDK CapsuleTraceSingleByProfile result: {result!r}')
-        hit = next((value for value in reversed(result)
-                    if hasattr(value, 'ImpactNormal') and hasattr(value, 'Location')), None)
+        ignored_actors = [pawn]
+        for _ in range(8):
+            result = trace.CapsuleTraceSingleByProfile(
+                WorldContextObject=pc, Start=vector(location[2] + 100000.0), End=vector(location[2] - 100000.0),
+                Radius=radius, HalfHeight=half_height, ProfileName=capsule.GetCollisionProfileName(),
+                bTraceComplex=False, ActorsToIgnore=ignored_actors, DrawDebugType=0,
+                OutHit=unrealsdk.make_struct('/Script/Engine.HitResult'), bIgnoreSelf=True,
+                TraceColor=transparent, TraceHitColor=transparent, DrawTime=0.0)
+            if not isinstance(result, tuple):
+                raise TypeError(f'Unexpected SDK CapsuleTraceSingleByProfile result: {result!r}')
+            hit = next((value for value in reversed(result)
+                        if hasattr(value, 'ImpactNormal') and hasattr(value, 'Location')), None)
+            if not bool(result[0]) or hit is None or not bool(hit.bBlockingHit) or hit.Component is None:
+                pending['ground'] = None
+                return
+            component = hit.Component
+            if (component.Class._inherits(unrealsdk.find_class('/Script/Engine.StaticMeshComponent')) or
+                    component.Class._inherits(unrealsdk.find_class('/Script/Landscape.LandscapeHeightfieldCollisionComponent'))):
+                break
+            # Overhead blocking volumes are not ground. Ignore their owner
+            # only in this query and continue down to the actual surface.
+            owner = component.GetOwner()
+            if owner is None or any(owner._get_address() == actor._get_address() for actor in ignored_actors):
+                pending['ground'] = None
+                return
+            ignored_actors.append(owner)
+        else:
+            pending['ground'] = None
+            return
         if (not bool(result[0]) or hit is None or not bool(hit.bBlockingHit) or
                 bool(hit.bStartPenetrating) or float(hit.ImpactNormal.Z) < 0.5):
             pending['ground'] = None
@@ -432,6 +453,8 @@ class PlayerProtection:
     def _restore(self):
         pawn = self.pawn_ref() if self.pawn_ref is not None else None
         if pawn is not None and self._object_key(pawn) == self.pawn_key:
+            self._set_noclip(pawn, False)
+            self._restore_flight_mode(pawn.OakCharacterMovement)
             if self.saved_can_damage is not None:
                 prop, original = self.saved_can_damage
                 try:
@@ -477,6 +500,60 @@ class PlayerProtection:
         self.unavailable_weapon.clear()
         self.options = 0
         self.no_reload_enabled = False
+        self.saved_movement_mode = None
+        self.saved_actor_collision = None
+
+    def _set_noclip(self, pawn, enabled):
+        if enabled:
+            if self.saved_actor_collision is None:
+                self.saved_actor_collision = bool(pawn.GetActorEnableCollision())
+            if bool(pawn.GetActorEnableCollision()):
+                pawn.SetActorEnableCollision(bNewActorEnableCollision=False)
+            if bool(pawn.GetActorEnableCollision()):
+                raise RuntimeError('Noclip collision readback failed')
+        elif self.saved_actor_collision is not None:
+            original = self.saved_actor_collision
+            pawn.SetActorEnableCollision(bNewActorEnableCollision=original)
+            if bool(pawn.GetActorEnableCollision()) != original:
+                raise RuntimeError('Noclip collision restore readback failed')
+            self.saved_actor_collision = None
+            movement = getattr(pawn, 'OakCharacterMovement', None)
+            if movement is not None:
+                movement.bForceNextFloorCheck = True
+
+    def _restore_flight_mode(self, movement):
+        original = self.saved_movement_mode
+        if original is None:
+            return
+        if movement is None:
+            self.saved_movement_mode = None
+            return
+        try:
+            if int(movement.MovementMode) == 5:
+                movement.SetMovementMode(NewMovementMode=original, NewCustomMode=0)
+                movement.bForceNextFloorCheck = True
+                if int(movement.MovementMode) != original:
+                    raise RuntimeError('Movement mode restore readback failed')
+            self.saved_movement_mode = None
+            self.log(f'Flight mode restored: movement_mode={original}')
+        except Exception as error:
+            self.log(f'Flight mode restore failed: {error}')
+
+    def _set_flight_mode(self, movement, enabled):
+        if not enabled:
+            self._restore_flight_mode(movement)
+            return
+        if movement is None:
+            return
+        if self.saved_movement_mode is None:
+            self.saved_movement_mode = int(movement.MovementMode)
+        if int(movement.MovementMode) != 5:
+            movement.StopMovementImmediately()
+            movement.SetMovementMode(NewMovementMode=5, NewCustomMode=0)
+            movement.bForceNextFloorCheck = True
+            if int(movement.MovementMode) != 5:
+                raise RuntimeError('Flight mode readback failed')
+            self.log('Flight mode enabled: movement_mode=MOVE_Flying')
 
     def tick(self, options, player_settings=(0, 1.0, 1.0, 1.0)):
         if self.pending_waypoint is not None:
@@ -489,7 +566,8 @@ class PlayerProtection:
         features, move_speed, player_time, jump_height = player_settings
         movement_active = (features != 0 or abs(move_speed - 1.0) > 1e-5 or
                            abs(player_time - 1.0) > 1e-5 or abs(jump_height - 1.0) > 1e-5)
-        if not options and not movement_active and not self.saved_player_fields:
+        if (not options and not movement_active and not self.saved_player_fields and
+                self.saved_movement_mode is None and self.saved_actor_collision is None):
             self._restore()
             return
         pc = self.get_pc(possibly_loading=True)
@@ -691,6 +769,13 @@ class PlayerProtection:
         self.jump_height_scale = jump_height
         active = set()
         movement = getattr(pawn, 'OakCharacterMovement', None)
+        # Flight and collision bypass share one switch and hotkey.
+        if features & 0x40:
+            self._set_flight_mode(movement, True)
+            self._set_noclip(pawn, True)
+        else:
+            self._set_noclip(pawn, False)
+            self._set_flight_mode(movement, False)
         if features & 0x01:
             self._apply_player_field(active, pawn, 'JumpMaxCount', 100000)
             self._apply_player_field(active, pawn, 'JumpCurrentCount', 0)

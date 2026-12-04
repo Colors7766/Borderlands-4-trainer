@@ -322,6 +322,7 @@ static void SetInteractive(HWND hwnd, bool open) {
     if (!open) CapturingAimKey() = false;
     if (!open) CapturingTeleportKey() = false;
     if (!open) CapturingAimTeleportKey() = false;
+    if (!open) CapturingFlightKey() = false;
     menuOpen = open;
     if (!open) ShowWindow(inputWindow, SW_HIDE);
     // The drawing window is always layered + transparent. Only the bounded menu
@@ -427,6 +428,7 @@ static DWORD RunOverlay() {
         bool quit = false;
         bool teleportWasDown = false;
         bool aimTeleportWasDown = false;
+        bool flightWasDown = false;
         ULONGLONG lastAimLog = 0;
         RECT lastPlacement{};
         while (!quit && !shouldQuit.load()) {
@@ -459,12 +461,23 @@ static DWORD RunOverlay() {
             const bool aimTeleportDown = (GetAsyncKeyState(settings.aimTeleportKey) & 0x8000) != 0;
             const bool aimTeleportPressed = aimTeleportDown && !aimTeleportWasDown;
             aimTeleportWasDown = aimTeleportDown;
+            const bool flightDown = (GetAsyncKeyState(settings.flightKey) & 0x8000) != 0;
+            const bool flightPressed = flightDown && !flightWasDown;
+            flightWasDown = flightDown;
             if (teleportPressed && foreground == gameWindow && !menuOpen.load() &&
                 !CapturingAimKey() && !CapturingTeleportKey() && !CapturingAimTeleportKey() && shared.view)
                 esp::WriteTeleportRequest(shared.view);
             if (aimTeleportPressed && foreground == gameWindow && !menuOpen.load() &&
                 !CapturingAimKey() && !CapturingTeleportKey() && !CapturingAimTeleportKey() && shared.view)
                 esp::WriteAimTeleportRequest(shared.view);
+            if (flightPressed && foreground == gameWindow && !menuOpen.load() &&
+                !CapturingAimKey() && !CapturingTeleportKey() && !CapturingAimTeleportKey() &&
+                !CapturingFlightKey()) {
+                settings.flightEnabled = !settings.flightEnabled;
+                settings.Save(root / "settings.ini");
+                if (shared.view) esp::WritePlayerSettings(shared.view, PlayerFeatureBits(settings), settings.moveSpeedScale,
+                    settings.playerTimeScale, settings.jumpHeightScale);
+            }
             if (foreground != gameWindow && foreground != hwnd) {
                 esp::WriteAim(shared.view, false, 0);
                 SetInteractive(hwnd, false);
@@ -532,7 +545,7 @@ static DWORD RunOverlay() {
             }
             ForwardInventoryKeyboard();
             const bool aimHeld = nativeFrame && settings.aimEnabled && !menuOpen.load() &&
-                !CapturingAimKey() && !CapturingTeleportKey() && !CapturingAimTeleportKey() && foreground == gameWindow &&
+                !CapturingAimKey() && !CapturingTeleportKey() && !CapturingAimTeleportKey() && !CapturingFlightKey() && foreground == gameWindow &&
                 (GetAsyncKeyState(settings.aimKey) & 0x8000);
             esp::WriteAim(shared.view, aimHeld && nativeReader.aimResult.target != 0, settings.aimKey,
                 nativeReader.aimResult.pitch, nativeReader.aimResult.yaw, nativeReader.aimResult.target, nativeReader.aimResult.cameraStamp);
