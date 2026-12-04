@@ -154,6 +154,7 @@ class Bridge:
         self.native = None
         self.aim = None
         self.player_protection = None
+        self.magic_bullets = None
         self.inventory_request_sequence = 0
         self.last_inventory_refresh = 0.0
         self.inventory_log_tokens = set()
@@ -218,6 +219,8 @@ class Bridge:
             self.aim = aim_module.AimControl(self.mapping, unrealsdk, get_pc, self.clock, log)
         player_module = load_bridge_module('bl4_player_protection', 'player_protection.py')
         self.player_protection = player_module.PlayerProtection(get_pc, log)
+        magic_module = load_bridge_module('bl4_magic_bullets', 'magic_bullets.py')
+        self.magic_bullets = magic_module.MagicBullets(self, unrealsdk, get_pc, log)
         for index, path in enumerate(HOOK_PATHS):
             identifier = f"bl4_borderlands_esp_tick_{index}"
             try:
@@ -255,6 +258,9 @@ class Bridge:
         if remaining:
             return False
         atexit.unregister(self.stop)
+        if self.magic_bullets is not None:
+            self.magic_bullets.close()
+            self.magic_bullets = None
         if self.player_protection is not None:
             self.player_protection.close()
             self.player_protection = None
@@ -863,6 +869,8 @@ class Bridge:
             self.last_scan = 0.0
             if self.native is not None:
                 self.native.last_scan = 0.0
+        if self.magic_bullets is not None:
+            self.magic_bullets.tick(self.player_options(), distance)
         if teleport_requested:
             try:
                 if self.player_protection is not None:

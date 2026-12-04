@@ -22,6 +22,9 @@ struct EspSettings {
     float moveSpeedScale = 1.0f, playerTimeScale = 1.0f, jumpHeightScale = 1.0f;
     bool infiniteAmmo = false, noReload = false, noSpread = false, noRecoil = false;
     bool guaranteedCritical = false, oneShot = false;
+    bool magicBullet = false;
+    bool magicBulletShowFov = true;
+    float magicBulletFov = 8.0f;
     bool maxDropRate = false, maxDropQuality = false;
     float weaponFireRate = 1.0f;
     float distance = 150.0f;
@@ -59,6 +62,8 @@ struct EspSettings {
              << "\ninfinite_ammo " << infiniteAmmo << "\nno_reload " << noReload
              << "\nno_spread " << noSpread << "\nno_recoil " << noRecoil
              << "\nguaranteed_critical " << guaranteedCritical << "\none_shot " << oneShot
+             << "\nmagic_bullet " << magicBullet << "\nmagic_bullet_fov " << magicBulletFov
+             << "\nmagic_bullet_show_fov " << magicBulletShowFov
              << "\nmax_drop_rate " << maxDropRate
              << "\nmax_drop_quality " << maxDropQuality
              << "\nweapon_fire_rate " << weaponFireRate << '\n';
@@ -104,6 +109,9 @@ struct EspSettings {
             else if (name == "no_recoil") file >> noRecoil;
             else if (name == "guaranteed_critical") file >> guaranteedCritical;
             else if (name == "one_shot") file >> oneShot;
+            else if (name == "magic_bullet") file >> magicBullet;
+            else if (name == "magic_bullet_fov") file >> magicBulletFov;
+            else if (name == "magic_bullet_show_fov") file >> magicBulletShowFov;
             else if (name == "max_drop_rate") file >> maxDropRate;
             else if (name == "max_drop_quality") file >> maxDropQuality;
             else if (name == "weapon_fire_rate") file >> weaponFireRate;
@@ -114,6 +122,7 @@ struct EspSettings {
         distance = std::isfinite(distance) ? std::clamp(distance, 10.0f, 500.0f) : 150.0f;
         aimDistance = std::isfinite(aimDistance) ? std::clamp(aimDistance, 10.0f, 500.0f) : 150.0f;
         aimFov = std::isfinite(aimFov) ? std::clamp(aimFov, 1.0f, 45.0f) : 8.0f;
+        magicBulletFov = std::isfinite(magicBulletFov) ? std::clamp(magicBulletFov, 1.0f, 45.0f) : 8.0f;
         weaponFireRate = std::isfinite(weaponFireRate) ? std::clamp(weaponFireRate, 0.5f, 3.0f) : 1.0f;
         moveSpeedScale = std::isfinite(moveSpeedScale) ? std::clamp(moveSpeedScale, 0.5f, 5.0f) : 1.0f;
         playerTimeScale = std::isfinite(playerTimeScale) ? std::clamp(playerTimeScale, 0.25f, 3.0f) : 1.0f;
@@ -132,7 +141,7 @@ struct EspSettings {
     }
 };
 
-inline bool NeedsTargets(const EspSettings& s) { return s.skeleton || s.boxes || s.names || s.healthBars || s.armorBars || s.showDistance || s.aimEnabled; }
+inline bool NeedsTargets(const EspSettings& s) { return s.skeleton || s.boxes || s.names || s.healthBars || s.armorBars || s.showDistance || s.aimEnabled || s.magicBullet; }
 inline float TargetDistance(const EspSettings& s) {
     return s.aimEnabled ? std::max(s.distance, s.aimDistance) : s.distance;
 }
@@ -146,6 +155,8 @@ inline uint32_t PlayerOptionBits(const EspSettings& s) {
         (s.noRecoil ? esp::WeaponNoRecoil : 0u) |
         (s.guaranteedCritical ? esp::WeaponGuaranteedCritical : 0u) |
         (s.oneShot ? esp::WeaponOneShot : 0u) |
+        (s.magicBullet ? esp::WeaponMagicBullet |
+            (static_cast<uint32_t>(std::lround(std::clamp(s.magicBulletFov, 1.0f, 45.0f))) << esp::MagicBulletFovShift) : 0u) |
         (std::abs(s.weaponFireRate - 1.0f) < 0.0001f ? 0u :
             ((static_cast<uint32_t>(std::lround((std::clamp(s.weaponFireRate, 0.5f, 3.0f) - 0.5f) / 2.5f * 254.0f)) + 1u) << 16));
 }
@@ -296,6 +307,12 @@ inline bool DrawEspMenu(bool& open, EspSettings& settings, const EspUiStatus& st
                 changed |= ImGui::SliderFloat("自瞄 FOV", &settings.aimFov, 1.0f, 45.0f, "%.1f 度");
                 ImGui::SetNextItemWidth(280);
                 changed |= ImGui::Combo("自瞄部位", &settings.aimPart, "头部\0颈部\0胸部\0骨盆\0");
+                ImGui::Spacing();
+                changed |= ImGui::Checkbox("魔法子弹", &settings.magicBullet);
+                ImGui::SameLine(220);
+                changed |= ImGui::Checkbox("显示魔法子弹 FOV", &settings.magicBulletShowFov);
+                ImGui::SetNextItemWidth(280);
+                changed |= ImGui::SliderFloat("魔法子弹 FOV", &settings.magicBulletFov, 1.0f, 45.0f, "%.0f 度");
                 ImGui::EndTabItem();
             }
             if (ImGui::BeginTabItem("玩家")) {
@@ -450,6 +467,13 @@ inline EspUiStatus DrawEspFrame(const esp::Snapshot& frame, EspSettings& setting
         if (std::isfinite(radius) && radius > 0)
             ImGui::GetBackgroundDrawList()->AddCircle(ImVec2(display.x * 0.5f, display.y * 0.5f), radius,
                 IM_COL32(240, 240, 240, 210), 128, 1.0f);
+    }
+    if (settings.magicBullet && settings.magicBulletShowFov) {
+        const auto display = ImGui::GetIO().DisplaySize;
+        const float radius = AimFovRadius(display.x, frame.header.cameraFov, std::round(settings.magicBulletFov));
+        if (std::isfinite(radius) && radius > 0)
+            ImGui::GetBackgroundDrawList()->AddCircle(ImVec2(display.x * 0.5f, display.y * 0.5f), radius,
+                IM_COL32(110, 190, 255, 210), 128, 1.0f);
     }
     if (!fresh) return status;
     status.status = frame.header.status;
