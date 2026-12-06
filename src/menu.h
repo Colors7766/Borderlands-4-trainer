@@ -22,11 +22,13 @@ struct EspSettings {
     float moveSpeedScale = 1.0f, playerTimeScale = 1.0f, jumpHeightScale = 1.0f;
     bool infiniteAmmo = false, noReload = false, noSpread = false, noRecoil = false;
     bool guaranteedCritical = false, oneShot = false;
+    bool noCharge = false;
     bool magicBullet = false;
     bool magicBulletShowFov = true;
     float magicBulletFov = 8.0f;
     bool maxDropRate = false, maxDropQuality = false;
     float weaponFireRate = 1.0f;
+    float projectileSpeedScale = 1.0f;
     float distance = 150.0f;
     bool aimEnabled = false;
     bool aimShowFov = true;
@@ -62,11 +64,13 @@ struct EspSettings {
              << "\ninfinite_ammo " << infiniteAmmo << "\nno_reload " << noReload
              << "\nno_spread " << noSpread << "\nno_recoil " << noRecoil
              << "\nguaranteed_critical " << guaranteedCritical << "\none_shot " << oneShot
+             << "\nno_charge " << noCharge
              << "\nmagic_bullet " << magicBullet << "\nmagic_bullet_fov " << magicBulletFov
              << "\nmagic_bullet_show_fov " << magicBulletShowFov
              << "\nmax_drop_rate " << maxDropRate
              << "\nmax_drop_quality " << maxDropQuality
-             << "\nweapon_fire_rate " << weaponFireRate << '\n';
+             << "\nweapon_fire_rate " << weaponFireRate
+             << "\nprojectile_speed_scale " << projectileSpeedScale << '\n';
     }
     void Load(const std::filesystem::path& path) {
         std::ifstream file(path);
@@ -109,12 +113,14 @@ struct EspSettings {
             else if (name == "no_recoil") file >> noRecoil;
             else if (name == "guaranteed_critical") file >> guaranteedCritical;
             else if (name == "one_shot") file >> oneShot;
+            else if (name == "no_charge") file >> noCharge;
             else if (name == "magic_bullet") file >> magicBullet;
             else if (name == "magic_bullet_fov") file >> magicBulletFov;
             else if (name == "magic_bullet_show_fov") file >> magicBulletShowFov;
             else if (name == "max_drop_rate") file >> maxDropRate;
             else if (name == "max_drop_quality") file >> maxDropQuality;
             else if (name == "weapon_fire_rate") file >> weaponFireRate;
+            else if (name == "projectile_speed_scale") file >> projectileSpeedScale;
             else if (name == "skeleton_color") file >> skeletonColor.x >> skeletonColor.y >> skeletonColor.z >> skeletonColor.w;
             else if (name == "box_color") file >> boxColor.x >> boxColor.y >> boxColor.z >> boxColor.w;
             else { std::string unused; std::getline(file, unused); }
@@ -124,6 +130,7 @@ struct EspSettings {
         aimFov = std::isfinite(aimFov) ? std::clamp(aimFov, 1.0f, 45.0f) : 8.0f;
         magicBulletFov = std::isfinite(magicBulletFov) ? std::clamp(magicBulletFov, 1.0f, 45.0f) : 8.0f;
         weaponFireRate = std::isfinite(weaponFireRate) ? std::clamp(weaponFireRate, 0.5f, 3.0f) : 1.0f;
+        projectileSpeedScale = std::isfinite(projectileSpeedScale) ? std::clamp(projectileSpeedScale, 0.1f, 5.0f) : 1.0f;
         moveSpeedScale = std::isfinite(moveSpeedScale) ? std::clamp(moveSpeedScale, 0.5f, 5.0f) : 1.0f;
         playerTimeScale = std::isfinite(playerTimeScale) ? std::clamp(playerTimeScale, 0.25f, 3.0f) : 1.0f;
         jumpHeightScale = std::isfinite(jumpHeightScale) ? std::clamp(jumpHeightScale, 0.5f, 5.0f) : 1.0f;
@@ -167,7 +174,10 @@ inline uint32_t PlayerFeatureBits(const EspSettings& s) {
         (s.infiniteSkillDuration ? esp::PlayerInfiniteSkillDuration : 0u) |
         (s.noGrenadeCooldown ? esp::PlayerNoGrenadeCooldown : 0u) |
         (s.noToolCooldown ? esp::PlayerNoToolCooldown : 0u) |
-        (s.flightEnabled ? esp::PlayerFlight : 0u);
+        (s.flightEnabled ? esp::PlayerFlight : 0u) |
+        (s.noCharge ? esp::WeaponNoCharge : 0u) |
+        (std::isfinite(s.projectileSpeedScale) && std::abs(s.projectileSpeedScale - 1.0f) >= 0.005f ?
+            static_cast<uint32_t>(std::lround(std::clamp(s.projectileSpeedScale, 0.1f, 5.0f) * 100.0f)) << esp::WeaponProjectileSpeedShift : 0u);
 }
 inline bool& CapturingAimKey() { static bool capturing = false; return capturing; }
 inline bool& CapturingTeleportKey() { static bool capturing = false; return capturing; }
@@ -401,8 +411,11 @@ inline bool DrawEspMenu(bool& open, EspSettings& settings, const EspUiStatus& st
                 changed |= ImGui::Checkbox("必定暴击", &settings.guaranteedCritical);
                 ImGui::SameLine(220);
                 changed |= ImGui::Checkbox("一击必杀", &settings.oneShot);
+                changed |= ImGui::Checkbox("无需蓄力", &settings.noCharge);
                 ImGui::SetNextItemWidth(280);
                 changed |= ImGui::SliderFloat("武器射速", &settings.weaponFireRate, 0.5f, 3.0f, "%.2f 倍");
+                ImGui::SetNextItemWidth(280);
+                changed |= ImGui::SliderFloat("子弹飞行速度", &settings.projectileSpeedScale, 0.1f, 5.0f, "%.2f 倍");
                 ImGui::EndTabItem();
             }
             if (ImGui::BeginTabItem("库存")) {

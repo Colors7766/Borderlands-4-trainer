@@ -4,6 +4,13 @@ import time
 
 
 MAX_CURRENCY_INCREMENT = (1 << 32) - 1
+PROJECTILE_SPEED_SHIFT = 8
+WEAPON_NO_CHARGE = 0x80
+
+
+def projectile_speed_scale(features):
+    code = (features >> PROJECTILE_SPEED_SHIFT) & 0xffff
+    return 1.0 if not code else max(0.1, min(code / 100.0, 5.0))
 
 
 class PlayerProtection:
@@ -607,8 +614,10 @@ class PlayerProtection:
 
         if pc is not None and (options & 0x00fffff8 or self.saved_weapon):
             self._apply_weapon_options(pc, pawn, options)
-        if pc is not None and (options & 0x00fffff8 or self.saved_behaviors):
-            self._apply_behavior_options(pawn, options)
+        bullet_speed = projectile_speed_scale(features)
+        no_charge = bool(features & WEAPON_NO_CHARGE)
+        if pc is not None and (options & 0x00fffff8 or bullet_speed != 1.0 or no_charge or self.saved_behaviors):
+            self._apply_behavior_options(pawn, options, bullet_speed, no_charge=no_charge)
         self._apply_player_settings(pawn, player_settings)
 
         if options != self.options:
@@ -634,15 +643,15 @@ class PlayerProtection:
                     owner._set_field(prop, original)
                 else:
                     _, wrapped, value_prop, base_prop, value, base, locked_value, locked_base = saved
-                    if (self._same_float(wrapped._get_field(value_prop), locked_value) and
-                            self._same_float(wrapped._get_field(base_prop), locked_base)):
+                    if self._same_float(wrapped._get_field(value_prop), locked_value):
                         wrapped._set_field(value_prop, value)
+                    if self._same_float(wrapped._get_field(base_prop), locked_base):
                         wrapped._set_field(base_prop, base)
             except Exception as error:
                 self.log(f'Weapon behavior restore failed: {error}')
         self.saved_behaviors.clear()
 
-    def _lock_behavior_attribute(self, behavior, name, target):
+    def _lock_behavior_attribute(self, behavior, name, target, scale=False):
         prop = behavior.Class._find_prop(name)
         if str(prop.Struct.Name) not in ('GbxAttributeFloat', 'GbxAttributeInteger'):
             raise RuntimeError(f'Unrecognized weapon behavior attribute: {name}')
@@ -655,16 +664,18 @@ class PlayerProtection:
         if key not in self.saved_behaviors:
             self.saved_behaviors[key] = (behavior, wrapped, value_prop, base_prop, value, base, target, target)
         saved = self.saved_behaviors[key]
-        saved = (*saved[:6], target, target)
+        target_value = float(saved[4]) * target if scale else target
+        target_base = float(saved[5]) * target if scale else target
+        saved = (*saved[:6], target_value, target_base)
         self.saved_behaviors[key] = saved
         matches = self._same_float if str(prop.Struct.Name) == 'GbxAttributeFloat' else lambda a, b: a == b
-        if not matches(value, target):
-            wrapped._set_field(value_prop, target)
-        if not matches(base, target):
-            wrapped._set_field(base_prop, target)
-        if not matches(wrapped._get_field(value_prop), target) or not matches(wrapped._get_field(base_prop), target):
+        if not matches(value, target_value):
+            wrapped._set_field(value_prop, target_value)
+        if not matches(base, target_base):
+            wrapped._set_field(base_prop, target_base)
+        if not matches(wrapped._get_field(value_prop), target_value) or not matches(wrapped._get_field(base_prop), target_base):
             raise RuntimeError(f'Weapon behavior readback failed: {name}')
-        self._log_behavior_value(behavior, name, target)
+        self._log_behavior_value(behavior, name, target_value)
 
     @staticmethod
     def _same_float(left, right):
@@ -868,7 +879,7 @@ class PlayerProtection:
             self.logged_player_features.add(key)
             self.log(message)
 
-    def _apply_behavior_options(self, pawn, options):
+    def _apply_behavior_options(self, pawn, options, bullet_speed=1.0, no_charge=False):
         no_reload = bool(options & 0x10)
         no_spread = bool(options & 0x20)
         no_recoil = bool(options & 0x40)
@@ -883,6 +894,15 @@ class PlayerProtection:
             for behavior in weapon.behaviors:
                 class_name = str(behavior.Class.Name)
                 discovered.append(class_name)
+                if no_charge and class_name in ('WeaponBehavior_Charge', 'WeaponBehavior_OrderCharge'):
+                    # Keep a finite duration for charge-progress division in the game.
+                    for name, value in (('ChargeTime', 0.001), ('FirstChargeDelay', 0.0)):
+                        active.add((behavior._get_address(), name))
+                        self._lock_behavior_attribute(behavior, name, value)
+                if (class_name in ('WeaponBehavior_FireProjectile', 'WeaponBehavior_OrderFireProjectile') and
+                        bullet_speed != 1.0):
+                    active.add((behavior._get_address(), 'ProjectileSpeedScale'))
+                    self._lock_behavior_attribute(behavior, 'ProjectileSpeedScale', bullet_speed, scale=True)
                 if class_name not in ('WeaponBehavior_Fire', 'WeaponBehavior_FireProjectile',
                                       'WeaponBehavior_FireBeam', 'WeaponBehavior_OakFire'):
                     continue
@@ -930,9 +950,10 @@ class PlayerProtection:
                     owner._set_field(prop, original)
                 else:
                     _, wrapped, value_prop, base_prop, value, base, locked, locked_base = saved
-                    if (self._same_float(wrapped._get_field(value_prop), locked) and
-                            self._same_float(wrapped._get_field(base_prop), locked_base)):
+                    if self._same_float(wrapped._get_field(value_prop), locked):
                         wrapped._set_field(value_prop, value)
+                    if self._same_float(wrapped._get_field(base_prop), locked_base):
+                        wrapped._set_field(base_prop, base)
 
     def _apply_weapon_options(self, pc, pawn, options):
         ammo_enabled = bool(options & 0x8)

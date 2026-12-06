@@ -29,6 +29,29 @@ def redirected_velocity(origin, velocity, target):
     return tuple(value * speed / length for value in direction)
 
 
+def aim_fallback_index(names, edges):
+    normalized = [''.join(ch for ch in name.lower() if ch.isalnum()) for name in names]
+    for token in ('offset', 'body', 'core', 'center', 'centre', 'chassis', 'torso'):
+        for index, name in enumerate(normalized):
+            if name == token:
+                return index
+    degree = [0] * len(names)
+    for parent, child in edges:
+        degree[parent] += 1
+        degree[child] += 1
+    candidates = {joint for edge in edges for joint in edge}
+    return max(candidates, key=lambda joint: (degree[joint], -joint)) if candidates else next(
+        (index for index, name in enumerate(normalized) if name == 'root'), 0)
+
+
+def aim_point(mesh, record):
+    head = record[4]
+    joint = head[1] if head is not None else aim_fallback_index(record[2], record[3])
+    if joint < 0 or joint >= len(record[2]):
+        return None
+    return xyz(mesh.GetSocketLocation(InSocketName=record[2][joint]))
+
+
 class MagicBullets:
     def __init__(self, bridge, sdk, get_pc, log):
         self.bridge, self.sdk, self.get_pc, self.log = bridge, sdk, get_pc, log
@@ -36,7 +59,7 @@ class MagicBullets:
         self.managers = []
         self.last_manager_scan = -1.0
         self.last_tick = -1.0
-        self.seen = set()
+        self.tracking = {}
         self.redirect_count = 0
         self.last_redirect = None
         self.last_error = -10.0
@@ -46,7 +69,7 @@ class MagicBullets:
 
     def close(self):
         self.managers.clear()
-        self.seen.clear()
+        self.tracking.clear()
         self.world_key = None
         self.last_manager_scan = -1.0
 
@@ -70,14 +93,38 @@ class MagicBullets:
                         continue
                 if self.bridge.filter_friendlies and self.bridge.is_friendly(character, actor):
                     continue
-                head = record[4]
-                point = xyz(mesh.GetSocketLocation(InSocketName=record[2][head[1]])) if head is not None else xyz(actor.K2_GetActorLocation())
+                point = aim_point(mesh, record)
+                if point is None:
+                    continue
                 angle = angular_distance(origin, forward, point, distance * 100.0)
                 if angle is not None and angle <= fov and angle < best_angle:
                     best, best_angle = (actor, point, angle), angle
             except Exception:
                 continue
         return best
+
+    def _tracked_head(self, actor_address, character):
+        for record in self.bridge.records[:64]:
+            try:
+                actor, mesh = record[0](), record[1]()
+                if (actor is None or mesh is None or actor._get_address() != actor_address or
+                        actor._get_address() == character._get_address()):
+                    continue
+                health = self.bridge.health_layouts.get(actor.Class._get_address())
+                if health is not None:
+                    if int(actor._get_field(health[0])) == health[1]:
+                        return None
+                    if health[2] is not None and int(actor._get_field(health[2])) != health[3]:
+                        return None
+                if self.bridge.filter_friendlies and self.bridge.is_friendly(character, actor):
+                    return None
+                point = aim_point(mesh, record)
+                if point is None:
+                    return None
+                return actor, point, 0.0
+            except Exception:
+                return None
+        return None
 
     @staticmethod
     def _same(left, right):
@@ -133,8 +180,6 @@ class MagicBullets:
                 self.close()
             return
         now = time.monotonic()
-        if now - self.last_tick < 1.0 / 60.0:
-            return
         self.last_tick = now
         try:
             pc = self.get_pc(possibly_loading=True)
@@ -148,8 +193,6 @@ class MagicBullets:
                 self.world_key = world._get_address()
             fov = max(1.0, min(45.0, float((options >> FOV_SHIFT) & 0x3f) or 8.0))
             target = self._target(pc, character, fov, distance)
-            if target is None:
-                return
             weapons = {slot.Weapon._get_address() for slot in character.ActiveWeapons.Slots if getattr(slot, 'Weapon', None) is not None}
             active, handled = set(), set()
             for projectile in self._light_projectiles(world, now):
@@ -157,11 +200,16 @@ class MagicBullets:
                     continue
                 key = (projectile._get_address(), int(projectile.SyncID), int(projectile.ClientState.CreationID))
                 active.add(key)
-                if key in self.seen or key in handled:
+                if key in handled:
                     continue
                 handled.add(key)
-                if self._owned(projectile, character, weapons, True) and self._redirect(projectile, target, True):
-                    self.seen.add(key)
+                if not self._owned(projectile, character, weapons, True):
+                    continue
+                if key not in self.tracking and target is not None:
+                    self.tracking[key] = target[0]._get_address()
+                locked_target = self._tracked_head(self.tracking[key], character) if key in self.tracking else None
+                if locked_target is not None:
+                    self._redirect(projectile, locked_target, True)
             if self.weapon_projectile_class is None:
                 self.weapon_projectile_class = self.sdk.find_class('/Script/OakGame.WeaponProjectile')
                 self.statics = self.sdk.find_class('/Script/Engine.GameplayStatics').ClassDefaultObject
@@ -171,13 +219,18 @@ class MagicBullets:
                     continue
                 key = (projectile._get_address(), int(projectile.InternalIndex), -1)
                 active.add(key)
-                if key not in self.seen and self._owned(projectile, character, weapons, False):
-                    if self._redirect(projectile, target, False):
-                        self.seen.add(key)
-            self.seen.intersection_update(active)
+                if not self._owned(projectile, character, weapons, False):
+                    continue
+                if key not in self.tracking and target is not None:
+                    self.tracking[key] = target[0]._get_address()
+                locked_target = self._tracked_head(self.tracking[key], character) if key in self.tracking else None
+                if locked_target is not None:
+                    self._redirect(projectile, locked_target, False)
+            self.tracking = {key: actor_address for key, actor_address in self.tracking.items() if key in active}
             if self.redirect_count and now - self.last_report >= 3.0:
                 self.last_report = now
-                self.log(f'Magic bullets redirected={self.redirect_count}; fov={fov:.0f}; target={target[0].Name}')
+                target_name = target[0].Name if target is not None else 'tracked'
+                self.log(f'Magic bullets redirected={self.redirect_count}; fov={fov:.0f}; target={target_name}')
         except Exception as error:
             if now - self.last_error >= 5.0:
                 self.last_error = now
