@@ -20,6 +20,7 @@ struct EspSettings {
     bool flightEnabled = false;
     bool infiniteSkillDuration = false, noGrenadeCooldown = false, noToolCooldown = false;
     float moveSpeedScale = 1.0f, playerTimeScale = 1.0f, jumpHeightScale = 1.0f;
+    int experienceMultiplier = 1;
     bool infiniteAmmo = false, noReload = false, noSpread = false, noRecoil = false;
     bool guaranteedCritical = false, oneShot = false;
     bool noCharge = false;
@@ -57,6 +58,7 @@ struct EspSettings {
              << "\ninfinite_jump " << infiniteJump << "\ninfinite_glide " << infiniteGlide
              << "\nmove_speed_scale " << moveSpeedScale << "\nplayer_time_scale " << playerTimeScale
              << "\njump_height_scale " << jumpHeightScale
+             << "\nexperience_multiplier " << experienceMultiplier
              << "\nno_skill_cooldown " << noSkillCooldown
              << "\ninfinite_skill_duration " << infiniteSkillDuration
              << "\nno_grenade_cooldown " << noGrenadeCooldown
@@ -103,6 +105,7 @@ struct EspSettings {
             else if (name == "move_speed_scale") file >> moveSpeedScale;
             else if (name == "player_time_scale") file >> playerTimeScale;
             else if (name == "jump_height_scale") file >> jumpHeightScale;
+            else if (name == "experience_multiplier") file >> experienceMultiplier;
             else if (name == "no_skill_cooldown") file >> noSkillCooldown;
             else if (name == "infinite_skill_duration") file >> infiniteSkillDuration;
             else if (name == "no_grenade_cooldown") file >> noGrenadeCooldown;
@@ -134,6 +137,7 @@ struct EspSettings {
         moveSpeedScale = std::isfinite(moveSpeedScale) ? std::clamp(moveSpeedScale, 0.5f, 5.0f) : 1.0f;
         playerTimeScale = std::isfinite(playerTimeScale) ? std::clamp(playerTimeScale, 0.25f, 3.0f) : 1.0f;
         jumpHeightScale = std::isfinite(jumpHeightScale) ? std::clamp(jumpHeightScale, 0.5f, 5.0f) : 1.0f;
+        experienceMultiplier = std::clamp(experienceMultiplier, 1, 50);
         aimPart = std::clamp(aimPart, 0, 3);
         if (aimKey < 1 || aimKey > 254 || aimKey == VK_INSERT || aimKey == VK_END) aimKey = VK_RBUTTON;
         if (teleportKey < 1 || teleportKey > 254 || teleportKey == VK_INSERT || teleportKey == VK_END)
@@ -176,6 +180,7 @@ inline uint32_t PlayerFeatureBits(const EspSettings& s) {
         (s.noToolCooldown ? esp::PlayerNoToolCooldown : 0u) |
         (s.flightEnabled ? esp::PlayerFlight : 0u) |
         (s.noCharge ? esp::WeaponNoCharge : 0u) |
+        (static_cast<uint32_t>(std::clamp(s.experienceMultiplier - 1, 0, 49)) << 24) |
         (std::isfinite(s.projectileSpeedScale) && std::abs(s.projectileSpeedScale - 1.0f) >= 0.005f ?
             static_cast<uint32_t>(std::lround(std::clamp(s.projectileSpeedScale, 0.1f, 5.0f) * 100.0f)) << esp::WeaponProjectileSpeedShift : 0u);
 }
@@ -398,6 +403,8 @@ inline bool DrawEspMenu(bool& open, EspSettings& settings, const EspUiStatus& st
                 changed |= ImGui::SliderFloat("玩家速度", &settings.playerTimeScale, 0.25f, 3.0f, "%.2f 倍");
                 ImGui::SetNextItemWidth(180);
                 changed |= ImGui::SliderFloat("跳跃高度", &settings.jumpHeightScale, 0.5f, 5.0f, "%.2f 倍");
+                ImGui::SetNextItemWidth(180);
+                changed |= ImGui::SliderInt("经验倍率", &settings.experienceMultiplier, 1, 50, "%d 倍");
                 ImGui::EndTabItem();
             }
             if (ImGui::BeginTabItem("武器")) {

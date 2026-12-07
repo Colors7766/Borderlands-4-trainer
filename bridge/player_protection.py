@@ -35,6 +35,12 @@ class PlayerProtection:
         self.jump_height_scale = 1.0
         self.jump_event_seen = False
         self.player_features = 0
+        self.experience_multiplier = 1
+        self.experience_server_points = {}
+        self.experience_applied_points = {}
+        self.experience_state_key = None
+        self.experience_adjusting = False
+        self.experience_error_logged = False
         self.jump_pre_registered = False
         self.jump_post_registered = False
         self.jump_hook_path = '/Script/Engine.Character:Jump'
@@ -147,6 +153,95 @@ class PlayerProtection:
             return None
         return None
 
+    def _experience_snapshot(self):
+        pc = self.get_pc(possibly_loading=True)
+        player_state = None if pc is None else getattr(pc, 'PlayerState', None)
+        if player_state is None:
+            return None
+        prop = player_state.Class._find_prop('ExperienceState')
+        state_struct = prop.Inner.Struct
+        if str(state_struct.Name) != 'PlayerExperienceState':
+            raise RuntimeError('Unrecognized PlayerExperienceState layout')
+        states = player_state._get_field(prop)
+        points_prop = state_struct._find_prop('ExperiencePoints')
+        id_prop = state_struct._find_prop('ExperienceId')
+        return player_state, prop, points_prop, id_prop, {
+            str(row._get_field(id_prop)): int(row._get_field(points_prop)) for row in states
+        }
+
+    def _capture_experience_baseline(self):
+        try:
+            snapshot = self._experience_snapshot()
+            if snapshot is None:
+                return
+            player_state, _prop, _points_prop, _id_prop, points = snapshot
+            self.experience_state_key = player_state._get_address()
+            self.experience_server_points = points
+            self.experience_applied_points.clear()
+        except Exception as error:
+            if not self.experience_error_logged:
+                self.experience_error_logged = True
+                self.log(f'Experience multiplier baseline failed: {type(error).__name__}: {error}')
+
+    def _apply_experience_multiplier(self):
+        if self.experience_multiplier <= 1 or self.experience_adjusting:
+            return
+        try:
+            snapshot = self._experience_snapshot()
+            if snapshot is None:
+                return
+            player_state, prop, points_prop, id_prop, current_points = snapshot
+            state_key = player_state._get_address()
+            if self.experience_state_key != state_key:
+                self.experience_state_key = state_key
+                self.experience_server_points = dict(current_points)
+                self.experience_applied_points.clear()
+                return
+
+            rows = player_state._get_field(prop)
+            changed = False
+            total_extra = 0
+            changed_entries = 0
+            for row in rows:
+                experience_id = str(row._get_field(id_prop))
+                current = int(row._get_field(points_prop))
+                baseline = self.experience_server_points.get(experience_id, current)
+                if self.experience_applied_points.get(experience_id) == current:
+                    continue
+                gained = current - baseline
+                if gained <= 0:
+                    self.experience_server_points[experience_id] = current
+                    self.experience_applied_points.pop(experience_id, None)
+                    continue
+
+                try:
+                    authoritative = bool(player_state.HasAuthority())
+                except Exception:
+                    authoritative = False
+                target = min((1 << 64) - 1, current + gained * (self.experience_multiplier - 1))
+                if target == current:
+                    self.experience_server_points[experience_id] = current
+                    continue
+                row._set_field(points_prop, target)
+                self.experience_server_points[experience_id] = target if authoritative else current
+                self.experience_applied_points[experience_id] = target
+                changed = True
+                total_extra += target - current
+                changed_entries += 1
+
+            if changed:
+                self.experience_adjusting = True
+                try:
+                    player_state._set_field(prop, rows)
+                    player_state.OnRep_ExperienceState()
+                finally:
+                    self.experience_adjusting = False
+                self.log(f'Experience multiplier applied={self.experience_multiplier}x; extra={total_extra}; experience_types={changed_entries}')
+        except Exception as error:
+            if not self.experience_error_logged:
+                self.experience_error_logged = True
+                self.log(f'Experience multiplier adjustment failed: {type(error).__name__}: {error}')
+
     def _before_jump(self, character, _args, _ret, _func):
         if self.pawn_key is None or self._object_key(character) != self.pawn_key:
             return None
@@ -257,9 +352,10 @@ class PlayerProtection:
             source.EnableStreamingSource()
             if not source.IsStreamingSourceEnabled():
                 raise RuntimeError('Waypoint streaming source did not enable')
+            started = time.monotonic()
             self.pending_waypoint = dict(actor=source_actor, source=source, location=location,
-                pawn=pawn._get_address(), world=current_world._get_address(), started=time.monotonic(),
-                sample_time=0.0, ground=None, phase='loading', origin=pawn.K2_GetActorLocation(),
+                pawn=pawn._get_address(), world=current_world._get_address(), started=started,
+                sample_time=started - 0.05, ground=None, phase='loading', origin=pawn.K2_GetActorLocation(),
                 rotation=pawn.K2_GetActorRotation())
         except Exception:
             if source_actor is not None:
@@ -297,12 +393,9 @@ class PlayerProtection:
             if now - pending['arrived'] >= 1.0:
                 self._clear_waypoint()
             return
-        if now - pending['started'] < 0.5 or now - pending['sample_time'] < 0.2:
+        if now - pending['sample_time'] < 0.05:
             return
         pending['sample_time'] = now
-        if not pending['source'].IsStreamingCompleted():
-            pending['ground'] = None
-            return
         capsule = pawn.CapsuleComponent
         half_height = float(capsule.GetScaledCapsuleHalfHeight())
         radius = float(capsule.GetScaledCapsuleRadius())
@@ -381,7 +474,7 @@ class PlayerProtection:
             pending['phase'] = 'arrived'
             pending['arrived'] = now
             self.log(f'Waypoint teleport succeeded: marker={location}; ground_z={ground[2]:.2f}; '
-                     f'actual={actual_position}; streamed=True; component={component}')
+                     f'actual={actual_position}; target_collision_ready=True; component={component}')
         else:
             self.log(f'Waypoint teleport failed: marker={location}; verified_ground={ground}')
             self._clear_waypoint()
@@ -777,6 +870,10 @@ class PlayerProtection:
     def _apply_player_settings(self, pawn, settings):
         features, move_speed, player_time, jump_height = settings
         self.player_features = features
+        new_experience_multiplier = max(1, min(50, 1 + ((features >> 24) & 0x3f)))
+        if new_experience_multiplier != self.experience_multiplier:
+            self.experience_multiplier = new_experience_multiplier
+            self._capture_experience_baseline()
         self.jump_height_scale = jump_height
         active = set()
         movement = getattr(pawn, 'OakCharacterMovement', None)
@@ -841,6 +938,7 @@ class PlayerProtection:
                     self._log_player_feature('tool', 'Repair kit cooldown reduction active')
             except Exception as error:
                 self._log_player_feature('tool_error', f'Tool refill failed: {error}')
+        self._apply_experience_multiplier()
 
     def _apply_jump_height_for_event(self, pawn, movement, jump_height):
         try:
@@ -1104,3 +1202,8 @@ class PlayerProtection:
             except Exception as error:
                 self.log(f'No-reload hook removal failed: {error}')
             self.reload_hook_registered = False
+        self.experience_server_points.clear()
+        self.experience_applied_points.clear()
+        self.experience_state_key = None
+        self.experience_adjusting = False
+        self.experience_multiplier = 1
